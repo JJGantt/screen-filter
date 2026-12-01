@@ -59,6 +59,10 @@ func logError(_ m: String) {
     FileHandle.standardError.write("\(Date()) ERROR \(m)\n".data(using: .utf8)!)
     Ops.error(m)
 }
+func logOccurrence(_ m: String) {
+    FileHandle.standardError.write("\(Date()) WARN \(m)\n".data(using: .utf8)!)
+    Ops.occurrence(m)
+}
 
 // MARK: ops responder
 
@@ -94,12 +98,17 @@ enum Ops {
         queue.async(group: pending) { flushSpool() }
     }
 
-    static func error(_ message: String) {
+    static func error(_ message: String) { report("error", message) }
+
+    /// A failure the daemon handled by itself: counted by the responder against its watch, not raised.
+    static func occurrence(_ message: String) { report("occurrence", message) }
+
+    private static func report(_ kind: String, _ message: String) {
         guard enabled else { return }
         let at = ISO8601DateFormatter().string(from: Date())
         let item: [String: Any] = ["machine": "mac", "service": service, "message": String(message.prefix(4000)), "at": at]
         queue.async(group: pending) {
-            if send("error", [item]) { flushSpool() } else { appendSpool(item) }
+            if send(kind, [item]) { flushSpool() } else { appendSpool(item.merging(["kind": kind]) { a, _ in a }) }
         }
     }
 
@@ -143,7 +152,10 @@ enum Ops {
     private static func flushSpool() {
         guard let text = try? String(contentsOfFile: spool, encoding: .utf8) else { return }
         let items = text.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-        if items.isEmpty || send("error", items) { try? FileManager.default.removeItem(atPath: spool) }
+        // A spooled line carries its kind; lines from before kinds were spooled are errors.
+        let byKind = Dictionary(grouping: items) { $0["kind"] as? String ?? "error" }
+        let sent = byKind.allSatisfy { kind, group in send(kind, group.map { $0.filter { $0.key != "kind" } }) }
+        if sent { try? FileManager.default.removeItem(atPath: spool) }
     }
 }
 
@@ -356,6 +368,8 @@ final class ClosureItem: NSMenuItem {
 // Present while a daemon runs and removed on each clean stop, so a run that crashed (launchd restarts
 // it) is reported by the run that follows it.
 let runningMarker = NSTemporaryDirectory() + "screen-filter.running"
+/// Set by the daemon: runs on the main queue after each display reconfiguration (the C callback cannot capture).
+var displayChanged: () -> Void = {}
 
 func runDaemon() -> Never {
     Ops.start()
@@ -374,9 +388,24 @@ func runDaemon() -> Never {
     let reapply: (String) -> Void = { reason in DispatchQueue.main.async { apply(settings, reason: reason) } }
 
     // Display added, removed or reconfigured: macOS restores the default table, so set ours again.
+    // macOS also resets it once more on its own, seconds after the reconfiguration has finished and
+    // with no event of its own, so each display change is followed by checks over the next minute
+    // that put the filter straight back. Without them the screen stays untinted until the backstop.
+    var settleGeneration = 0
+    displayChanged = {
+        settleGeneration += 1
+        let gen = settleGeneration
+        for delay in [2.0, 5, 15, 30, 60] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard gen == settleGeneration, !matches(settings) else { return }
+                logOccurrence("gamma table reset after a display change; reapplying")
+                apply(settings, reason: "display settle")
+            }
+        }
+    }
     CGDisplayRegisterReconfigurationCallback({ _, flags, _ in
         if !flags.contains(.beginConfigurationFlag) {
-            DispatchQueue.main.async { apply(loadSettings(), reason: "display change") }
+            DispatchQueue.main.async { apply(loadSettings(), reason: "display change"); displayChanged() }
         }
     }, nil)
 

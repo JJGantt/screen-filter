@@ -39,8 +39,12 @@ How it stays applied:
   changes, and the daemon saves it (rounded to 0.01°) to the config. That needs Location Services
   permission for **ScreenFilter.app**, which is why the daemon is built as an app bundle (an
   unbundled binary cannot be granted it). Denied, it keeps the saved coordinates and logs an ERROR.
+- macOS resets the tables a second time on its own, seconds to minutes after a display change has
+  finished, with no event of its own. So each display change is followed by checks at 2, 5, 15, 30
+  and 60 s that reapply on a mismatch, logged as a WARN and reported as an occurrence (`gamma table
+  reset after a display change; reapplying`).
 - A 5-minute backstop compares the live tables with the target and logs an ERROR when it had to
-  reapply, meaning some reset arrived without an event.
+  reapply, meaning some reset arrived without any event, display change included.
 - Anything that calls `CGDisplayRestoreColorSyncSettings` (another gamma tool, a test script) clears
   the filter for every display until the next event or the backstop.
 
@@ -48,7 +52,7 @@ Night Shift must stay off (System Settings → Displays → Night Shift, schedul
 built-in screen a second time.
 
 Log: `~/Library/Logs/screen-filter.log`. The daemon reports to the ops responder (health/responder) as
-`mac/screen-filter`: every ERROR line above is sent as an error, and each backstop pass is its heartbeat
+`mac/screen-filter`: every ERROR line above is sent as an error and every WARN line as an occurrence, and each backstop pass is its heartbeat
 (`every_s` 300). A run that crashed is reported by the next one: the daemon keeps
 `$TMPDIR/screen-filter.running` while it runs and removes it on each clean stop. The reporter is the
 `Ops` enum in `screenfilter.swift` (the ops-report wire format; `OPS_URLS` and `OPS_TOKEN` from

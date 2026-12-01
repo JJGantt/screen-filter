@@ -9,6 +9,8 @@ all: $(EXE) ddc
 
 $(EXE): screenfilter.swift Info.plist
 	mkdir -p $(APP)/Contents/MacOS
+	# A fresh file, never an in-place rewrite: macOS kills a relaunch whose signed file changed under its cached signature.
+	rm -f $(EXE)
 	cp Info.plist $(APP)/Contents/Info.plist
 	swiftc -O screenfilter.swift -o $(EXE)
 	codesign --force --sign - $(APP)
